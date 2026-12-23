@@ -2,16 +2,31 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 from cast_audio_lab.airplay import (
+    AirPlayAudioBackend,
     AirPlayTarget,
     cliairplay_argv,
     ffmpeg_pcm_argv,
     parse_cliairplay_line,
 )
+from cast_audio_lab.backend import MediaMetadata
 from research.legacy_python_receiver.legacy_cast_receiver.protocol import (
     metadata_from_cast,
 )
+
+
+class AirPlayMetadataTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_artist_and_album_are_sent_blank_not_empty(self):
+        backend = AirPlayAudioBackend(AirPlayTarget(host="192.0.2.20", port=5000))
+        backend._command = AsyncMock()
+        await backend.set_metadata(MediaMetadata(title="Book"))
+        await backend._send_metadata()
+        lines = backend._command.await_args.args
+        self.assertIn("TITLE=Book", lines)
+        self.assertIn("ARTIST=\N{NO-BREAK SPACE}", lines)
+        self.assertIn("ALBUM=\N{NO-BREAK SPACE}", lines)
 
 
 class AirPlayAdapterTests(unittest.TestCase):
@@ -56,6 +71,13 @@ class AirPlayAdapterTests(unittest.TestCase):
         self.assertIn("12.500", argv)
         self.assertEqual(argv[-2:], ["s16le", "pipe:1"])
         self.assertNotIn("-re", argv)
+
+    def test_ffmpeg_reconnects_only_to_remote_http_origins(self):
+        argv = ffmpeg_pcm_argv("ffmpeg", "https://example.test/audio")
+        self.assertLess(argv.index("-reconnect"), argv.index("-i"))
+        for url in ("http://127.0.0.1:8010/manifest/x", "/tmp/audio.flac"):
+            with self.subTest(url=url):
+                self.assertNotIn("-reconnect", ffmpeg_pcm_argv("ffmpeg", url))
 
     def test_parses_remote_and_status_lines(self):
         remote = parse_cliairplay_line("[EVENT] remote command=pause")

@@ -31,6 +31,7 @@ LOG = logging.getLogger(__name__)
 _LINE_RE = re.compile(r"^\[(?P<kind>STATUS|EVENT)\]\s+(?P<body>.*)$")
 _SAFE_TOKEN_RE = re.compile(r"^[a-zA-Z0-9_.:-]{1,64}$")
 _DIAGNOSTIC_MARKER = "AIRPLAY_DIAGNOSTIC"
+BLANK = "\N{NO-BREAK SPACE}"
 
 
 async def _bounded_child_lines(reader: asyncio.StreamReader) -> AsyncIterator[bytes]:
@@ -253,6 +254,12 @@ def ffmpeg_pcm_argv(
     """Build the low-latency, codec-neutral PCM acquisition command."""
 
     argv = [executable, "-hide_banner", "-loglevel", "warning", "-nostdin"]
+    source = urlsplit(url)
+    if source.scheme in {"http", "https"} and source.hostname not in {"127.0.0.1", "::1", "localhost"}:
+        # Origins close a response that a paused output stops reading. FFmpeg
+        # then ends early with exit code 0. The loopback audio cache has its
+        # own bounded recovery and must keep reporting failures directly.
+        argv.extend(("-reconnect", "1", "-reconnect_delay_max", "30"))
     if start_time > 0:
         # Input-side seek avoids decoding everything before the requested point.
         argv.extend(("-ss", f"{start_time:.3f}"))
@@ -790,8 +797,10 @@ class AirPlayAudioBackend(NullAudioBackend):
         metadata = self.metadata
         lines = [
             f"TITLE={_one_line(metadata.title)}",
-            f"ARTIST={_one_line(metadata.artist)}",
-            f"ALBUM={_one_line(metadata.album)}",
+            # Some receivers (shairport-sync consumers) ignore empty fields and
+            # keep showing the previous track's artist, so send a blank instead.
+            f"ARTIST={_one_line(metadata.artist) or BLANK}",
+            f"ALBUM={_one_line(metadata.album) or BLANK}",
             f"ITEMID={_one_line(metadata.item_id)}",
         ]
         if metadata.duration is not None:

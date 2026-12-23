@@ -127,6 +127,7 @@ short maintainer map.
 | Regular YouTube → audio output | `0.8.0-dev1` adds a YouTube-only video identity sharing the existing speaker's runtime. Android YouTube selection and actual mpv decoding are verified on the test laptop; Music retains the speaker. See [dual identities](docs/dual-cast-identities.md) and [validation](docs/TESTING.md). |
 | YouTube Music → AirPlay | Tested with the legacy AirReceiver reference target, including persistent sessions and controls. HomePod/native AirPlay 2 and Yamaha hardware still need acceptance tests. |
 | Home Assistant direct media / radio | Tested through the Default Media Receiver path. This does not imply support for every Cast app or DRM service. |
+| Audiobookshelf / Android media queues | Implemented with automated protocol tests, including multi-file queues, jumps and end of file. The stock Android app was tested over AirPlay with a single-file and a 111-file book; an hour with the phone locked is not yet tested. Playback speed other than 1x is not supported. |
 | TuneIn public live radio | Implemented and tested with public stations, metadata, switching and controls. Premium/DRM, every station and every ad flow are not claimed. |
 | DLNA | Tested on an older Samsung TV, including its connection-approval flow; renderer compatibility still varies. |
 | Sonos | AirPlay use reported by contributor; direct Sonos has automated/FFmpeg coverage, hardware acceptance pending. |
