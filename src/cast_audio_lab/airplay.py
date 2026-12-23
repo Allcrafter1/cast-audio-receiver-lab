@@ -253,6 +253,12 @@ def ffmpeg_pcm_argv(
     """Build the low-latency, codec-neutral PCM acquisition command."""
 
     argv = [executable, "-hide_banner", "-loglevel", "warning", "-nostdin"]
+    source = urlsplit(url)
+    if source.scheme in {"http", "https"} and source.hostname not in {"127.0.0.1", "::1", "localhost"}:
+        # Origins close a response that a paused output stops reading. FFmpeg
+        # then ends early with exit code 0. The loopback audio cache has its
+        # own bounded recovery and must keep reporting failures directly.
+        argv.extend(("-reconnect", "1", "-reconnect_delay_max", "30"))
     if start_time > 0:
         # Input-side seek avoids decoding everything before the requested point.
         argv.extend(("-ss", f"{start_time:.3f}"))

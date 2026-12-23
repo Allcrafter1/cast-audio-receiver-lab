@@ -57,6 +57,13 @@ class AirPlayAdapterTests(unittest.TestCase):
         self.assertEqual(argv[-2:], ["s16le", "pipe:1"])
         self.assertNotIn("-re", argv)
 
+    def test_ffmpeg_reconnects_only_to_remote_http_origins(self):
+        argv = ffmpeg_pcm_argv("ffmpeg", "https://example.test/audio")
+        self.assertLess(argv.index("-reconnect"), argv.index("-i"))
+        for url in ("http://127.0.0.1:8010/manifest/x", "/tmp/audio.flac"):
+            with self.subTest(url=url):
+                self.assertNotIn("-reconnect", ffmpeg_pcm_argv("ffmpeg", url))
+
     def test_parses_remote_and_status_lines(self):
         remote = parse_cliairplay_line("[EVENT] remote command=pause")
         self.assertIsNotNone(remote)
