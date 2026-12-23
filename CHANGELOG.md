@@ -9,6 +9,8 @@
   Playback speed other than 1x is not implemented.
 - Negotiate Cast protocol version 3 and join chunked messages. Android senders
   otherwise drop a LOAD above 64 KiB, about 100 queue items.
+- Clear the previous artist and album on AirPlay receivers when the new item has
+  none, as with audiobooks.
 - Let AirPlay's FFmpeg input reconnect to remote HTTP sources, which close the
   connection during a long pause.
 
