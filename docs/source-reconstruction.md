@@ -3,9 +3,12 @@
 ## Current 0.8.0.dev2 cumulative source
 
 Start at public commit `83ba470158189de3bc223701decdc4c502d47644` from
-`https://github.com/Allcrafter1/vibecast.git` and apply only
-`patches/vibecast-0.8.0.dev2-current.patch`. The exact digest is in
-`config/vibecast-frontend.lock.json`. Containerfile and CI use this same patch.
+`https://github.com/Allcrafter1/vibecast.git` and apply
+`patches/vibecast-0.8.0.dev2-current.patch`, then
+`patches/vibecast-media-queue.patch`. The exact digests are in
+`config/vibecast-frontend.lock.json`. Containerfile and CI use the same patches.
+The second one adds media queues, chunked Cast messages and Audiobookshelf; the
+provenance below describes the source without it.
 Do not stack any of the historical overlays below on top of it.
 
 The previous dev3 source's 139 inventoried inputs were committed at

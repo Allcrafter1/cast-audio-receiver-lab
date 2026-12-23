@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — media queues and Audiobookshelf
+
+- Accept a LOAD carrying `queueData` in the Default Media Receiver: start entry
+  and position, entries with metadata and duration in the status, automatic
+  advance and QUEUE_UPDATE jumps. QUEUE_LOAD, repeat and shuffle stay rejected.
+- Register Audiobookshelf's Cast application ID `FD1F76C5` on the same logic.
+  Playback speed other than 1x is not implemented.
+- Negotiate Cast protocol version 3 and join chunked messages. Android senders
+  otherwise drop a LOAD above 64 KiB, about 100 queue items.
+- Let AirPlay's FFmpeg input reconnect to remote HTTP sources, which close the
+  connection during a long pause.
+
 ## 0.8.0.dev2 — 2026-11-08
 
 - Register TuneIn Radio Pro's separate Cast application ID `8DD9AEA2` alongside

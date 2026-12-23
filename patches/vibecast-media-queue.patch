@@ -1,0 +1,1882 @@
+diff --git a/crates/vibecast-apps-default-media/src/lib.rs b/crates/vibecast-apps-default-media/src/lib.rs
+index 3f60af8..f5731f7 100644
+--- a/crates/vibecast-apps-default-media/src/lib.rs
++++ b/crates/vibecast-apps-default-media/src/lib.rs
+@@ -1,4 +1,4 @@
+-//! Single-item HTTP(S) Default Media Receiver application.
++//! HTTP(S) Default Media Receiver application.
+ 
+ #![forbid(unsafe_code)]
+ 
+@@ -31,6 +31,52 @@ impl AppProvider for DefaultMedia {
+     }
+ }
+ 
++/// Audiobookshelf: the same direct media and queues under its own receiver id.
++#[derive(Debug, Default)]
++pub struct Audiobookshelf;
++
++#[async_trait]
++impl AppProvider for Audiobookshelf {
++    fn manifest(&self) -> AppManifest {
++        AppManifest::without_settings("audiobookshelf", &["FD1F76C5"], "Audiobookshelf")
++    }
++
++    async fn launch(
++        &self,
++        _ctx: &AppContext,
++        _credentials: LaunchCredentials,
++    ) -> Result<Arc<dyn AppSession>, LaunchError> {
++        Ok(Arc::new(AudiobookshelfSession))
++    }
++}
++
++struct AudiobookshelfSession;
++
++#[async_trait]
++impl AppSession for AudiobookshelfSession {
++    async fn resolve_media(
++        &self,
++        ctx: &AppContext,
++        request: &LoadRequest,
++    ) -> Result<PlaybackMedia, MediaResolveError> {
++        resolve(&ctx.session_id, request)
++    }
++
++    fn accepts_media_queue(&self) -> bool {
++        true
++    }
++
++    /// The app sends stream volume 1.0 on every play to undo its sleep-timer
++    /// fade. Applying that to the output would play at full device volume.
++    fn stream_volume_sets_output(&self) -> bool {
++        false
++    }
++
++    fn allows_sender_reconnect_grace(&self) -> bool {
++        true
++    }
++}
++
+ struct DefaultMediaSession;
+ 
+ #[async_trait]
+@@ -42,6 +88,10 @@ impl AppSession for DefaultMediaSession {
+     ) -> Result<PlaybackMedia, MediaResolveError> {
+         resolve(&ctx.session_id, request)
+     }
++
++    fn accepts_media_queue(&self) -> bool {
++        true
++    }
+ }
+ 
+ fn resolve(session_id: &str, request: &LoadRequest) -> Result<PlaybackMedia, MediaResolveError> {
+@@ -130,6 +180,40 @@ mod tests {
+         assert!(manifest.namespaces.is_empty());
+     }
+ 
++    #[test]
++    fn audiobookshelf_advertises_only_its_own_id() {
++        assert_eq!(Audiobookshelf.manifest().app_ids, &["FD1F76C5"]);
++        assert!(Audiobookshelf.manifest().namespaces.is_empty());
++    }
++
++    /// Entry shape derived from the Android app's source, not a wire capture.
++    #[test]
++    fn resolves_an_audiobookshelf_queue_entry() {
++        let load: LoadRequest = serde_json::from_value(json!({
++            "requestId": 1, "autoplay": false, "currentTime": 61.25, "playbackRate": 1,
++            "queueData": {"queueType": "AUDIOBOOK", "startIndex": 0, "startTime": 61.25, "items": [{
++                "autoplay": true, "playbackDuration": 1800.5,
++                "media": {
++                    "contentId": "https://books.example.test/public/session/id/track/1",
++                    "contentUrl": "https://books.example.test/public/session/id/track/1",
++                    "contentType": "audio/mpeg", "streamType": "BUFFERED", "duration": null,
++                    "metadata": {"metadataType": 4, "title": "Book", "artist": "Author",
++                        "albumName": "Author", "chapterTitle": "001.mp3", "trackNumber": 1,
++                        "images": [{"url": "https://books.example.test/cover", "width": 0, "height": 0}]}
++                }
++            }]}
++        }))
++        .unwrap();
++        let playback = resolve("session", &load).unwrap();
++        assert_eq!(
++            playback.streams[0].source.as_url(),
++            Some("https://books.example.test/public/session/id/track/1")
++        );
++        assert_eq!(playback.start_time, 61.25);
++        assert!(!playback.autoplay);
++        assert_eq!(playback.title.as_deref(), Some("Book"));
++    }
++
+     #[test]
+     fn preserves_direct_media_and_controls_without_network_resolution() {
+         let playback = resolve("session", &request()).unwrap();
+diff --git a/crates/vibecast-apps-primevideo/src/lib.rs b/crates/vibecast-apps-primevideo/src/lib.rs
+index 64a8fd3..cda5a82 100644
+--- a/crates/vibecast-apps-primevideo/src/lib.rs
++++ b/crates/vibecast-apps-primevideo/src/lib.rs
+@@ -960,6 +960,7 @@ mod tests {
+             autoplay: true,
+             current_time: 0.0,
+             custom_data: Some(json!({"deviceId": "cast-device-1"})),
++            queue_data: None,
+         };
+ 
+         let resolved = session.resolve_media(&ctx, &request).await.unwrap();
+@@ -1030,6 +1031,7 @@ mod tests {
+                 "deviceId": "cast-device-live",
+                 "playbackEnvelope": {"envelope": "live-envelope-v1", "correlationId": "live-corr-1"}
+             })),
++            queue_data: None,
+         };
+ 
+         let resolved = session.resolve_media(&ctx, &request).await.unwrap();
+diff --git a/crates/vibecast-apps-svtplay/src/lib.rs b/crates/vibecast-apps-svtplay/src/lib.rs
+index dd67d63..cb4ff17 100644
+--- a/crates/vibecast-apps-svtplay/src/lib.rs
++++ b/crates/vibecast-apps-svtplay/src/lib.rs
+@@ -228,6 +228,7 @@ mod tests {
+             autoplay: true,
+             current_time: 12.5,
+             custom_data: Some(json!({"topLevelShouldBeIgnored": true})),
++            queue_data: None,
+         }
+     }
+ 
+diff --git a/crates/vibecast-apps-tv4play/src/lib.rs b/crates/vibecast-apps-tv4play/src/lib.rs
+index 046a4da..ac8a5de 100644
+--- a/crates/vibecast-apps-tv4play/src/lib.rs
++++ b/crates/vibecast-apps-tv4play/src/lib.rs
+@@ -582,6 +582,7 @@ mod tests {
+             autoplay: true,
+             current_time: 0.0,
+             custom_data,
++            queue_data: None,
+         }
+     }
+ 
+diff --git a/crates/vibecast-apps-viaplay/src/lib.rs b/crates/vibecast-apps-viaplay/src/lib.rs
+index 7c451d4..603b191 100644
+--- a/crates/vibecast-apps-viaplay/src/lib.rs
++++ b/crates/vibecast-apps-viaplay/src/lib.rs
+@@ -934,6 +934,7 @@ mod tests {
+             autoplay: true,
+             current_time: 12.5,
+             custom_data,
++            queue_data: None,
+         }
+     }
+ 
+diff --git a/crates/vibecast-cast/src/chunks.rs b/crates/vibecast-cast/src/chunks.rs
+new file mode 100644
+index 0000000..b98f778
+--- /dev/null
++++ b/crates/vibecast-cast/src/chunks.rs
+@@ -0,0 +1,151 @@
++//! Protocol version negotiation and reassembly of chunked messages.
++//!
++//! A frame is limited to 64 KiB. Senders split a larger message, such as a LOAD
++//! describing a long queue, only after the receiver confirmed a version with
++//! chunking in its CONNECTED reply; otherwise they drop the message.
++
++use std::collections::HashMap;
++
++use vibecast_proto::cast_channel::cast_message::{PayloadType, ProtocolVersion};
++use vibecast_proto::CastMessage;
++
++use crate::namespace as ns;
++
++/// Maximum size of all incomplete messages of one connection. Android senders
++/// pass messages of up to 512 Ki characters.
++const MAX_PENDING_BYTES: usize = 2 * 1024 * 1024;
++
++/// Maximum number of messages one connection may have in flight.
++const MAX_PENDING_MESSAGES: usize = 16;
++
++/// Version to confirm for a CONNECT, or `None` if the sender did not offer one
++/// with reworked chunking. Such senders do not need a reply.
++pub(crate) fn negotiated_version(message: &CastMessage) -> Option<i64> {
++    if message.namespace != ns::CONNECTION {
++        return None;
++    }
++    let payload: serde_json::Value = serde_json::from_str(message.payload_utf8.as_deref()?).ok()?;
++    if payload["type"] != "CONNECT" {
++        return None;
++    }
++    let range = ProtocolVersion::Castv212 as i64..=ProtocolVersion::Castv213 as i64;
++    payload["protocolVersionList"]
++        .as_array()
++        .into_iter()
++        .flatten()
++        .chain([&payload["protocolVersion"]])
++        .filter_map(serde_json::Value::as_i64)
++        .filter(|version| range.contains(version))
++        .max()
++}
++
++/// Too much data in incomplete messages.
++#[derive(Debug, PartialEq, Eq)]
++pub(crate) struct ChunkLimitExceeded;
++
++/// Joins the chunks of one connection.
++#[derive(Debug, Default)]
++pub(crate) struct ChunkAssembler {
++    pending: HashMap<(String, String, String), Vec<u8>>,
++    pending_bytes: usize,
++}
++
++impl ChunkAssembler {
++    /// Take one received message and return it once it is complete. Text sent
++    /// in the binary field, as chunks are, is moved to `payload_utf8`.
++    pub(crate) fn push(
++        &mut self,
++        mut message: CastMessage,
++    ) -> Result<Option<CastMessage>, ChunkLimitExceeded> {
++        let key = (
++            message.source_id.clone(),
++            message.destination_id.clone(),
++            message.namespace.clone(),
++        );
++        let continued = message.continued.unwrap_or(false);
++        if continued || self.pending.contains_key(&key) {
++            let chunk = match message.payload_binary.take() {
++                Some(chunk) => chunk,
++                None => message.payload_utf8.take().unwrap_or_default().into_bytes(),
++            };
++            self.pending_bytes += chunk.len();
++            let buffer = self.pending.entry(key.clone()).or_default();
++            buffer.extend_from_slice(&chunk);
++            if self.pending_bytes > MAX_PENDING_BYTES || self.pending.len() > MAX_PENDING_MESSAGES {
++                return Err(ChunkLimitExceeded);
++            }
++            if continued {
++                return Ok(None);
++            }
++            let payload = self.pending.remove(&key).unwrap_or_default();
++            self.pending_bytes -= payload.len();
++            message.payload_utf8 = None;
++            message.payload_binary = Some(payload);
++            message.remaining_length = None;
++        }
++        if message.payload_type == PayloadType::String as i32 && message.payload_utf8.is_none() {
++            if let Some(bytes) = message.payload_binary.take() {
++                match String::from_utf8(bytes) {
++                    Ok(text) => message.payload_utf8 = Some(text),
++                    Err(err) => message.payload_binary = Some(err.into_bytes()),
++                }
++            }
++        }
++        Ok(Some(message))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::message::build_string;
++
++    fn chunk(namespace: &str, payload: &[u8], continued: bool) -> CastMessage {
++        let mut message = build_string("s", "r", namespace, String::new());
++        message.payload_utf8 = None;
++        message.payload_binary = Some(payload.to_vec());
++        message.continued = Some(continued);
++        message
++    }
++
++    #[test]
++    fn negotiates_the_highest_shared_version_with_chunking() {
++        let version = |payload: &str| {
++            negotiated_version(&build_string("s", "r", ns::CONNECTION, payload.into()))
++        };
++        assert_eq!(
++            version(r#"{"type":"CONNECT","protocolVersion":3}"#),
++            Some(3)
++        );
++        assert_eq!(
++            version(r#"{"type":"CONNECT","protocolVersionList":[0,1,2,3,4]}"#),
++            Some(3)
++        );
++        assert_eq!(version(r#"{"type":"CONNECT","protocolVersion":1}"#), None);
++        assert_eq!(version(r#"{"type":"CONNECT"}"#), None);
++        assert_eq!(version(r#"{"type":"CLOSE","protocolVersion":3}"#), None);
++    }
++
++    #[test]
++    fn joins_interleaved_chunks_that_split_a_character() {
++        let mut chunks = ChunkAssembler::default();
++        let text = "aé".as_bytes();
++        assert_eq!(chunks.push(chunk("a", &text[..2], true)), Ok(None));
++        assert_eq!(chunks.push(chunk("b", b"x", true)), Ok(None));
++        let whole = chunks.push(chunk("a", &text[2..], false)).unwrap().unwrap();
++        assert_eq!(whole.payload_utf8.as_deref(), Some("aé"));
++        let other = chunks.push(chunk("b", b"y", false)).unwrap().unwrap();
++        assert_eq!(other.payload_utf8.as_deref(), Some("xy"));
++        assert_eq!(chunks.pending_bytes, 0);
++    }
++
++    #[test]
++    fn passes_whole_messages_and_limits_incomplete_ones() {
++        let mut chunks = ChunkAssembler::default();
++        let plain = build_string("s", "r", "a", "x".into());
++        assert_eq!(chunks.push(plain.clone()), Ok(Some(plain)));
++        let big = vec![b'x'; 60 * 1024];
++        let refused = (0..100).any(|_| chunks.push(chunk("a", &big, true)).is_err());
++        assert!(refused);
++    }
++}
+diff --git a/crates/vibecast-cast/src/connection.rs b/crates/vibecast-cast/src/connection.rs
+index daf5d04..1727d4e 100644
+--- a/crates/vibecast-cast/src/connection.rs
++++ b/crates/vibecast-cast/src/connection.rs
+@@ -20,6 +20,7 @@ use vibecast_proto::{
+ };
+ use vibecast_security::{build_auth_error, build_auth_response, AuthErrorType, CertificateBundle};
+ 
++use crate::chunks::{negotiated_version, ChunkAssembler};
+ use crate::error::CastError;
+ use crate::{message, namespace as ns};
+ 
+@@ -184,9 +185,18 @@ pub async fn run_connection<S>(
+             {
+                 return "event_consumer_closed";
+             }
++            let mut chunks = ChunkAssembler::default();
+             loop {
+                 match reader.next().await {
+                     Some(Ok(message)) => {
++                        let message = match chunks.push(message) {
++                            Ok(Some(message)) => message,
++                            Ok(None) => continue,
++                            Err(_) => {
++                                tracing::warn!(peer = %peer, "too many incomplete chunks, closing");
++                                break "chunk_limit";
++                            }
++                        };
+                         if !dispatch(message, &auth, &handle, &events).await {
+                             break "dispatch_closed";
+                         }
+@@ -227,7 +237,7 @@ async fn dispatch(
+     handle: &ConnectionHandle,
+     events: &mpsc::Sender<ServerEvent>,
+ ) -> bool {
+-    if message.protocol_version != ProtocolVersion::Castv210 as i32 {
++    if ProtocolVersion::try_from(message.protocol_version).is_err() {
+         tracing::warn!(
+             peer = %handle.peer,
+             version = message.protocol_version,
+@@ -235,6 +245,23 @@ async fn dispatch(
+         );
+     }
+ 
++    if let Some(version) = negotiated_version(&message) {
++        tracing::info!(peer = %handle.peer, version, "protocol version negotiated");
++        let connected = serde_json::json!({ "type": "CONNECTED", "protocolVersion": version });
++        if handle
++            .send_json(
++                &message.destination_id,
++                &message.source_id,
++                ns::CONNECTION,
++                &connected,
++            )
++            .await
++            .is_err()
++        {
++            return false;
++        }
++    }
++
+     match message.namespace.as_str() {
+         ns::DEVICE_AUTH => {
+             tracing::debug!(peer = %handle.peer, "device auth challenge");
+diff --git a/crates/vibecast-cast/src/lib.rs b/crates/vibecast-cast/src/lib.rs
+index ebb917d..b70ae05 100644
+--- a/crates/vibecast-cast/src/lib.rs
++++ b/crates/vibecast-cast/src/lib.rs
+@@ -7,6 +7,7 @@
+ 
+ #![forbid(unsafe_code)]
+ 
++mod chunks;
+ mod connection;
+ mod error;
+ pub mod message;
+diff --git a/crates/vibecast-cast/src/message.rs b/crates/vibecast-cast/src/message.rs
+index ada7667..a4d0110 100644
+--- a/crates/vibecast-cast/src/message.rs
++++ b/crates/vibecast-cast/src/message.rs
+@@ -19,6 +19,8 @@ pub fn build_string(
+         payload_type: PayloadType::String as i32,
+         payload_utf8: Some(payload),
+         payload_binary: None,
++        continued: None,
++        remaining_length: None,
+     }
+ }
+ 
+@@ -38,5 +40,7 @@ pub fn build_binary(
+         payload_type: PayloadType::Binary as i32,
+         payload_utf8: None,
+         payload_binary: Some(payload),
++        continued: None,
++        remaining_length: None,
+     }
+ }
+diff --git a/crates/vibecast-cast/src/tests.rs b/crates/vibecast-cast/src/tests.rs
+index a51f46c..f14bb19 100644
+--- a/crates/vibecast-cast/src/tests.rs
++++ b/crates/vibecast-cast/src/tests.rs
+@@ -140,6 +140,50 @@ async fn heartbeat_ping_gets_pong() {
+     assert_eq!(reply.payload_utf8.as_deref(), Some(r#"{"type":"PONG"}"#));
+ }
+ 
++#[tokio::test]
++async fn confirms_the_version_and_forwards_a_chunked_message_once() {
++    let (mut client, mut events, _handle) = connect(dummy_auth()).await;
++    let connect = r#"{"type":"CONNECT","protocolVersion":3}"#;
++    client
++        .send(message::build_string(
++            "s",
++            "r",
++            ns::CONNECTION,
++            connect.into(),
++        ))
++        .await
++        .unwrap();
++    let reply = client.next().await.unwrap().unwrap();
++    assert_eq!(reply.namespace, ns::CONNECTION);
++    let reply: serde_json::Value =
++        serde_json::from_str(reply.payload_utf8.as_deref().unwrap()).unwrap();
++    assert_eq!(
++        reply,
++        serde_json::json!({ "type": "CONNECTED", "protocolVersion": 3 })
++    );
++    assert!(matches!(
++        events.recv().await,
++        Some(ServerEvent::Message { .. })
++    ));
++
++    let payload = "x".repeat(150_000);
++    let mut chunks = payload.as_bytes().chunks(60_000).peekable();
++    while let Some(part) = chunks.next() {
++        let mut chunk = message::build_string("s", "r", ns::MEDIA, String::new());
++        chunk.payload_utf8 = None;
++        chunk.payload_binary = Some(part.to_vec());
++        chunk.protocol_version = 3;
++        chunk.continued = Some(chunks.peek().is_some());
++        client.send(chunk).await.unwrap();
++    }
++    match events.recv().await {
++        Some(ServerEvent::Message { message, .. }) => {
++            assert_eq!(message.payload_utf8.as_deref(), Some(payload.as_str()));
++        }
++        other => panic!("expected one message, got {other:?}"),
++    }
++}
++
+ #[tokio::test]
+ async fn non_local_messages_are_forwarded_as_events() {
+     let (mut client, mut events, _handle) = connect(dummy_auth()).await;
+diff --git a/crates/vibecast-core/src/coordinator.rs b/crates/vibecast-core/src/coordinator.rs
+index fe7f61c..ae6bbd4 100644
+--- a/crates/vibecast-core/src/coordinator.rs
++++ b/crates/vibecast-core/src/coordinator.rs
+@@ -7,15 +7,79 @@
+ use serde_json::Value;
+ use vibecast_messages::{
+     media_command, ExtendedStatus, LoadRequest, MediaCategory, MediaInfo, MediaMetadata,
+-    MediaStatus, MediaStatusResponse, PlayerState, RepeatMode, StreamType, Volume,
++    MediaStatus, MediaStatusResponse, PlayerState, QueueData, QueueItem, RepeatMode, StreamType,
++    Volume,
+ };
+ use vibecast_sdk::PlaybackMedia;
+ 
+ const LOADING_PLAYER_STATE: &str = "LOADING";
+ 
++/// A sender-provided queue played by the runtime.
++pub(crate) struct MediaQueue {
++    items: Vec<QueueItem>,
++    current: usize,
++}
++
++impl MediaQueue {
++    /// Take over a parsed LOAD queue, whose start index is in range.
++    pub(crate) fn new(data: QueueData) -> Self {
++        let mut items = data.items;
++        for (item, id) in items.iter_mut().zip(1..) {
++            item.item_id = Some(id);
++            if item.media.duration.is_none() && item.start_time.is_none() {
++                item.media.duration = item.playback_duration;
++            }
++        }
++        Self {
++            items,
++            current: data.start_index,
++        }
++    }
++
++    pub(crate) fn current(&self) -> &QueueItem {
++        &self.items[self.current]
++    }
++
++    pub(crate) fn item_ids(&self) -> Vec<i64> {
++        self.items.iter().filter_map(|item| item.item_id).collect()
++    }
++
++    pub(crate) fn items_by_id(&self, ids: &[i64]) -> Vec<QueueItem> {
++        self.items
++            .iter()
++            .filter(|item| item.item_id.is_some_and(|id| ids.contains(&id)))
++            .cloned()
++            .collect()
++    }
++
++    pub(crate) fn index_of(&self, item_id: i64) -> Option<usize> {
++        self.items
++            .iter()
++            .position(|item| item.item_id == Some(item_id))
++    }
++
++    pub(crate) fn index_at(&self, jump: i64) -> Option<usize> {
++        self.current
++            .checked_add_signed(isize::try_from(jump).ok()?)
++            .filter(|index| *index < self.items.len())
++    }
++
++    /// Previous, current and next entry. A complete queue can exceed the Cast
++    /// message size; senders fetch other entries with QUEUE_GET_ITEMS.
++    fn window(&self) -> Vec<QueueItem> {
++        let end = (self.current + 2).min(self.items.len());
++        self.items[self.current.saturating_sub(1)..end].to_vec()
++    }
++}
++
+ /// Serialized playback state for one app session.
+ pub(crate) struct Coordinator {
++    /// Media session seen by senders. Constant for all entries of one queue:
++    /// senders discard their queue state when it changes.
+     pub media_session_id: i64,
++    /// Identity of the current player load, used to reject stale reports.
++    pub load_id: i64,
++    pub queue: Option<MediaQueue>,
+     pub player_state: PlayerState,
+     pub current_time: f64,
+     pub idle_reason: Option<vibecast_messages::IdleReason>,
+@@ -57,6 +121,8 @@ impl Coordinator {
+     pub(crate) fn new(volume: Volume, supports_queue_navigation: bool) -> Self {
+         Self {
+             media_session_id: 1,
++            load_id: 1,
++            queue: None,
+             player_state: PlayerState::Idle,
+             current_time: 0.0,
+             idle_reason: None,
+@@ -67,6 +133,33 @@ impl Coordinator {
+         }
+     }
+ 
++    /// Start a new media session, replacing any queue.
++    pub(crate) fn begin_media_session(&mut self, queue: Option<MediaQueue>) {
++        self.load_id += 1;
++        self.media_session_id = self.load_id;
++        self.queue = queue;
++    }
++
++    /// Make another queue entry current within the same media session.
++    pub(crate) fn begin_queue_item(&mut self, index: usize) -> Option<&QueueItem> {
++        let queue = self.queue.as_mut()?;
++        queue.current = index;
++        self.load_id += 1;
++        Some(queue.current())
++    }
++
++    /// Whether the current load continues a queue rather than starting one.
++    pub(crate) fn continues_queue(&self) -> bool {
++        self.load_id != self.media_session_id
++    }
++
++    fn current_item_id(&self) -> i64 {
++        self.queue
++            .as_ref()
++            .and_then(|queue| queue.current().item_id)
++            .unwrap_or(1)
++    }
++
+     /// Transition to a terminal IDLE state.
+     pub(crate) fn set_idle(&mut self, idle_reason: Option<vibecast_messages::IdleReason>) {
+         self.player_state = PlayerState::Idle;
+@@ -78,6 +171,7 @@ impl Coordinator {
+     pub(crate) fn clear_media(&mut self) {
+         self.current_media = None;
+         self.playback_media = None;
++        self.queue = None;
+     }
+ 
+     /// Build the current MEDIA_STATUS response (empty status when idle with no
+@@ -113,7 +207,10 @@ impl Coordinator {
+         {
+             commands &= !media_command::SEEK;
+         }
+-        if is_active && self.supports_queue_navigation {
++        if is_active
++            && (self.supports_queue_navigation
++                || self.queue.as_ref().is_some_and(|q| q.items.len() > 1))
++        {
+             commands |= media_command::QUEUE_NAVIGATION;
+         }
+         let playback_rate = if self.player_state == PlayerState::Playing {
+@@ -135,7 +232,12 @@ impl Coordinator {
+             idle_reason: self.idle_reason,
+             custom_data: None,
+             playback_rate: Some(playback_rate),
+-            current_item_id: Some(1),
++            current_item_id: Some(self.current_item_id()),
++            items: self
++                .queue
++                .as_ref()
++                .filter(|_| !is_idle)
++                .map(MediaQueue::window),
+             repeat_mode: if is_active {
+                 Some(RepeatMode::RepeatOff)
+             } else {
+@@ -161,7 +263,8 @@ impl Coordinator {
+             idle_reason: None,
+             custom_data: None,
+             playback_rate: Some(1.0),
+-            current_item_id: Some(1),
++            current_item_id: Some(self.current_item_id()),
++            items: self.queue.as_ref().map(MediaQueue::window),
+             repeat_mode: Some(RepeatMode::RepeatOff),
+             extended_status: Some(ExtendedStatus {
+                 player_state: LOADING_PLAYER_STATE.to_string(),
+diff --git a/crates/vibecast-core/src/hub.rs b/crates/vibecast-core/src/hub.rs
+index e8775b5..be4f32d 100644
+--- a/crates/vibecast-core/src/hub.rs
++++ b/crates/vibecast-core/src/hub.rs
+@@ -24,8 +24,8 @@ use vibecast_messages::{
+     DeviceInfoResponse, GetDeviceInfoRequest, IdleReason, InvalidRequestResponse,
+     LaunchErrorResponse, LaunchRequest, LoadFailedResponse, LoadRequest,
+     MediaInvalidRequestResponse, MediaRequest, MultizoneGetStatusRequest, MultizoneStatusResponse,
+-    PlayerState, QueueItemIdsResponse, ReceiverRequest, ReceiverStatus, ReceiverStatusResponse,
+-    SetupRequest, SetupResponse, Volume,
++    PlayerState, QueueItemIdsResponse, QueueItemsResponse, QueueUpdateRequest, ReceiverRequest,
++    ReceiverStatus, ReceiverStatusResponse, SetupRequest, SetupResponse, Volume,
+ };
+ use vibecast_player_api::{Player, PlayerCommand, PlayerControlRequest, PlayerReport};
+ use vibecast_proto::CastMessage;
+@@ -36,13 +36,17 @@ use vibecast_sdk::{
+ };
+ use vibecast_settings::PlayerSettings;
+ 
+-use crate::coordinator::{loading_media_info, media_info, Coordinator};
++use crate::coordinator::{loading_media_info, media_info, Coordinator, MediaQueue};
+ use crate::identity::{DeviceIdentity, EndpointProfile};
+ use crate::proxy::{collect_routes, rewrite_streams, to_payload, SessionProxy};
+ use crate::registry::AppRegistry;
+ use vibecast_player_api::ProxyRegistrar;
+ 
+ const RECEIVER_0: &str = "receiver-0";
++/// Never assigned by the server; marks loads without a requesting sender.
++const NO_CONNECTION: u64 = 0;
++/// Entries returned per QUEUE_GET_ITEMS, keeping the reply within a Cast message.
++const MAX_QUEUE_ITEMS_PER_REPLY: usize = 20;
+ #[cfg(not(test))]
+ const SENDER_RECONNECT_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+ // Keep the established real-time expiry tests bounded; production uses the
+@@ -1385,6 +1389,7 @@ impl DeviceHub {
+             MediaRequest::Stop(r) => Some((r.media_session_id, r.request_id)),
+             MediaRequest::SetVolume(r) => Some((r.media_session_id, r.request_id)),
+             MediaRequest::QueueUpdate(r) => Some((r.media_session_id, r.request_id)),
++            MediaRequest::QueueGetItems(r) => Some((r.media_session_id, r.request_id)),
+             _ => None,
+         };
+         if let Some((media_id, request_id)) = target {
+@@ -1416,6 +1421,7 @@ impl DeviceHub {
+                     has_title = metadata.is_some_and(|m| m.title.is_some()),
+                     has_subtitle = metadata.is_some_and(|m| m.subtitle.is_some()),
+                     image_count = metadata.map_or(0, |m| m.images.len()),
++                    queue_items = load.queue_data.as_ref().map_or(0, |q| q.items.len()),
+                     "media LOAD field summary"
+                 );
+                 self.media_load(conn_id, transport, source, load).await;
+@@ -1453,6 +1459,14 @@ impl DeviceHub {
+                 tracing::debug!(session_id = %transport, request_id = r.request_id, "STOP");
+                 self.request_stop(transport, r.request_id).await;
+             }
++            MediaRequest::SetVolume(r)
++                if self
++                    .sessions
++                    .get(transport)
++                    .is_some_and(|session| !session.app.stream_volume_sets_output()) =>
++            {
++                self.transition(transport, r.request_id, |_| {}).await;
++            }
+             MediaRequest::SetVolume(r) => {
+                 let mut volume = r.volume.clone();
+                 if let vibecast_messages::Patch::Set(level) = volume.level {
+@@ -1502,6 +1516,14 @@ impl DeviceHub {
+             }
+             MediaRequest::QueueGetItemIds(r) => {
+                 let item_ids = match self.sessions.get(transport) {
++                    // Senders ask as soon as the media session id changes, i.e.
++                    // while the first entry is still loading.
++                    Some(session) if session.coordinator.queue.is_some() => session
++                        .coordinator
++                        .queue
++                        .as_ref()
++                        .map(MediaQueue::item_ids)
++                        .unwrap_or_default(),
+                     Some(session)
+                         if session.coordinator.current_media.is_some()
+                             && session.coordinator.player_state != PlayerState::Idle =>
+@@ -1514,10 +1536,31 @@ impl DeviceHub {
+                 self.send_to(conn_id, transport, source, ns::MEDIA, &response)
+                     .await;
+             }
++            MediaRequest::QueueGetItems(r) => {
++                let ids = &r.item_ids[..r.item_ids.len().min(MAX_QUEUE_ITEMS_PER_REPLY)];
++                let items = self
++                    .sessions
++                    .get(transport)
++                    .and_then(|session| session.coordinator.queue.as_ref())
++                    .map(|queue| queue.items_by_id(ids))
++                    .unwrap_or_default();
++                let response = QueueItemsResponse::new(r.request_id, items);
++                self.send_to(conn_id, transport, source, ns::MEDIA, &response)
++                    .await;
++            }
+             MediaRequest::QueueUpdate(r) => {
++                if self
++                    .sessions
++                    .get(transport)
++                    .is_some_and(|session| session.coordinator.queue.is_some())
++                {
++                    self.update_media_queue(conn_id, transport, source, &r)
++                        .await;
++                    return;
++                }
+                 let control = match r.jump {
+-                    1 => OutputControl::Next,
+-                    -1 => OutputControl::Previous,
++                    Some(1) => OutputControl::Next,
++                    Some(-1) => OutputControl::Previous,
+                     _ => {
+                         let response = MediaInvalidRequestResponse::new(
+                             r.request_id,
+@@ -1566,6 +1609,95 @@ impl DeviceHub {
+         }
+     }
+ 
++    /// Change the current entry of a runtime-owned queue.
++    async fn update_media_queue(
++        &mut self,
++        conn_id: u64,
++        session_id: &str,
++        source: &str,
++        request: &QueueUpdateRequest,
++    ) {
++        let position = request.current_time;
++        let index = self
++            .sessions
++            .get(session_id)
++            .and_then(|session| session.coordinator.queue.as_ref())
++            .and_then(|queue| match (request.current_item_id, request.jump) {
++                (Some(id), _) => queue.index_of(id),
++                (None, Some(jump)) => queue.index_at(jump),
++                (None, None) => None,
++            })
++            .filter(|_| position.is_none_or(|value| value.is_finite() && value >= 0.0));
++        let Some(index) = index else {
++            let response =
++                MediaInvalidRequestResponse::new(request.request_id, "Queue item unavailable");
++            self.send_to(conn_id, session_id, source, ns::MEDIA, &response)
++                .await;
++            return;
++        };
++        self.load_queue_item(
++            conn_id,
++            session_id,
++            source,
++            request.request_id,
++            index,
++            position,
++        )
++        .await;
++    }
++
++    /// Load another entry of a runtime-owned queue, keeping the play/pause state.
++    async fn load_queue_item(
++        &mut self,
++        conn_id: u64,
++        session_id: &str,
++        source: &str,
++        request_id: i64,
++        index: usize,
++        position: Option<f64>,
++    ) {
++        let Some(session) = self.sessions.get_mut(session_id) else {
++            return;
++        };
++        let coordinator = &mut session.coordinator;
++        let pending_autoplay = session
++            .pending_load_controls
++            .as_ref()
++            .and_then(|pending| pending.autoplay);
++        let autoplay = pending_autoplay.unwrap_or_else(|| match coordinator.player_state {
++            PlayerState::Paused => false,
++            PlayerState::Buffering => coordinator
++                .playback_media
++                .as_ref()
++                .is_none_or(|media| media.autoplay),
++            PlayerState::Playing | PlayerState::Idle => true,
++        });
++        let Some(item) = coordinator.begin_queue_item(index) else {
++            return;
++        };
++        let load = LoadRequest {
++            request_id,
++            media: item.media.clone(),
++            autoplay,
++            current_time: position.or(item.start_time).unwrap_or_default(),
++            custom_data: None,
++            queue_data: None,
++        };
++        // Item id and position change together: a status sent before the entry
++        // is resolved must not pair the new item with the old position.
++        coordinator.current_media = Some(load.media.clone());
++        coordinator.current_time = load.current_time;
++        coordinator.player_state = PlayerState::Buffering;
++        coordinator.idle_reason = None;
++        session.cancel_resolution();
++        session.pending_load_controls = Some(PendingLoadControls {
++            autoplay: Some(autoplay),
++            position: None,
++        });
++        tracing::info!(%session_id, request_id, index, "queue item selected");
++        self.resolve_load(conn_id, session_id, source, Box::new(load));
++    }
++
+     /// Apply a coordinator mutation and broadcast the resulting status. The
+     /// caller then drives the player and notifies the app.
+     async fn transition(
+@@ -1785,7 +1917,7 @@ impl DeviceHub {
+         conn_id: u64,
+         transport: &str,
+         source: &str,
+-        load: Box<LoadRequest>,
++        mut load: Box<LoadRequest>,
+     ) {
+         tracing::info!(
+             session_id = %transport,
+@@ -1798,8 +1930,16 @@ impl DeviceHub {
+             Some(session) => {
+                 session.cancel_resolution();
+                 session.pending_load_controls = Some(PendingLoadControls::default());
++                let queue = load
++                    .queue_data
++                    .take()
++                    .filter(|_| session.app.accepts_media_queue())
++                    .map(MediaQueue::new);
++                if let Some(queue) = &queue {
++                    load.media = queue.current().media.clone();
++                }
+                 let coordinator = &mut session.coordinator;
+-                coordinator.media_session_id += 1;
++                coordinator.begin_media_session(queue);
+                 let loading = loading_media_info(&load);
+                 coordinator.current_media = Some(loading.clone());
+                 coordinator.player_state = PlayerState::Idle;
+@@ -1810,10 +1950,19 @@ impl DeviceHub {
+             None => return,
+         };
+         self.broadcast(transport, ns::MEDIA, &response).await;
++        self.resolve_load(conn_id, transport, source, load);
++    }
+ 
+-        // Phase 2: resolve media off the mailbox and feed the result back. The
+-        // context is broadcast-capable so apps can push custom messages while
+-        // resolving (e.g. TV4's legacy snapshot).
++    /// Phase 2: resolve media off the mailbox and feed the result back. The
++    /// context is broadcast-capable so apps can push custom messages while
++    /// resolving (e.g. TV4's legacy snapshot).
++    fn resolve_load(
++        &mut self,
++        conn_id: u64,
++        transport: &str,
++        source: &str,
++        load: Box<LoadRequest>,
++    ) {
+         let (app, ctx, generation) = match self.sessions.get(transport) {
+             Some(session) => (
+                 session.app.clone(),
+@@ -1914,7 +2063,7 @@ impl DeviceHub {
+             AppPlaybackCommand::Load(media) => {
+                 if let Some(session) = self.sessions.get_mut(&session_id) {
+                     session.cancel_resolution();
+-                    session.coordinator.media_session_id += 1;
++                    session.coordinator.begin_media_session(None);
+                 }
+                 self.start_resolved_media(&session_id, 0, media).await;
+             }
+@@ -1936,12 +2085,12 @@ impl DeviceHub {
+             session.media_recovery_attempts = 0;
+         }
+         media.session_id = session_id.to_string();
+-        let media_session_id = self
++        let load_id = self
+             .sessions
+             .get(session_id)
+-            .map(|session| session.coordinator.media_session_id)
++            .map(|session| session.coordinator.load_id)
+             .unwrap_or(0);
+-        let media = self.attach_proxies(session_id, media_session_id, media);
++        let media = self.attach_proxies(session_id, load_id, media);
+ 
+         tracing::info!(
+             session_id = %session_id,
+@@ -1959,7 +2108,10 @@ impl DeviceHub {
+                 coordinator.playback_media = Some(media.clone());
+                 coordinator.current_media = Some(info.clone());
+                 coordinator.current_time = media.start_time;
+-                let loading = coordinator.loading_response(request_id, &info);
++                // Between queue entries an IDLE status would look like the end
++                // of playback, and senders already know the media session.
++                let loading = (!coordinator.continues_queue())
++                    .then(|| coordinator.loading_response(request_id, &info));
+                 coordinator.player_state = PlayerState::Buffering;
+                 coordinator.idle_reason = None;
+                 let buffering = coordinator.status_response(request_id);
+@@ -1967,11 +2119,13 @@ impl DeviceHub {
+             }
+             None => return,
+         };
+-        self.broadcast(session_id, ns::MEDIA, &loading).await;
++        if let Some(loading) = loading {
++            self.broadcast(session_id, ns::MEDIA, &loading).await;
++        }
+         self.broadcast(session_id, ns::MEDIA, &buffering).await;
+ 
+         let mut payload = to_payload(&media);
+-        payload.media_session_id = Some(media_session_id);
++        payload.media_session_id = Some(load_id);
+         self.player
+             .send(PlayerCommand::Load {
+                 session_id: session_id.to_string(),
+@@ -1984,7 +2138,7 @@ impl DeviceHub {
+     fn attach_proxies(
+         &mut self,
+         session_id: &str,
+-        media_session_id: i64,
++        load_id: i64,
+         mut media: PlaybackMedia,
+     ) -> PlaybackMedia {
+         // Exactly one current progressive object per output; speculative queue
+@@ -2047,7 +2201,7 @@ impl DeviceHub {
+             &mut media,
+             manifest_base.as_deref(),
+             license_base.as_deref(),
+-            media_session_id,
++            load_id,
+         );
+         if let (Some(cache), Some(base)) = (audio_cache, manifest_base) {
+             media.streams[0].source =
+@@ -2172,7 +2326,7 @@ impl DeviceHub {
+         let stale_media = report_media_id.is_some_and(|id| {
+             self.sessions
+                 .get(&session_id)
+-                .is_some_and(|session| session.coordinator.media_session_id != id)
++                .is_some_and(|session| session.coordinator.load_id != id)
+         });
+         match report {
+             PlayerReport::Artwork {
+@@ -2284,6 +2438,22 @@ impl DeviceHub {
+                 self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
+             }
+             PlayerControlRequest::Volume { .. } => {}
++            PlayerControlRequest::Next | PlayerControlRequest::Previous
++                if self
++                    .sessions
++                    .get(session_id)
++                    .is_some_and(|session| session.coordinator.queue.is_some()) =>
++            {
++                let jump = if matches!(control, PlayerControlRequest::Next) {
++                    1
++                } else {
++                    -1
++                };
++                if let Some(index) = self.queue_index_at(session_id, jump) {
++                    self.load_queue_item(NO_CONNECTION, session_id, "", 0, index, None)
++                        .await;
++                }
++            }
+             PlayerControlRequest::Next | PlayerControlRequest::Previous => {
+                 let control = if matches!(control, PlayerControlRequest::Next) {
+                     OutputControl::Next
+@@ -2295,6 +2465,15 @@ impl DeviceHub {
+         }
+     }
+ 
++    fn queue_index_at(&self, session_id: &str, jump: i64) -> Option<usize> {
++        self.sessions
++            .get(session_id)?
++            .coordinator
++            .queue
++            .as_ref()?
++            .index_at(jump)
++    }
++
+     async fn apply_state(
+         &mut self,
+         session_id: &str,
+@@ -2365,6 +2544,13 @@ impl DeviceHub {
+         } else {
+             idle_reason
+         };
++        if player_state == PlayerState::Idle && idle_reason == Some(IdleReason::Finished) {
++            if let Some(index) = self.queue_index_at(session_id, 1) {
++                self.load_queue_item(NO_CONNECTION, session_id, "", 0, index, None)
++                    .await;
++                return;
++            }
++        }
+         let response = match self.sessions.get_mut(session_id) {
+             Some(session) => {
+                 let coordinator = &mut session.coordinator;
+diff --git a/crates/vibecast-core/src/tests.rs b/crates/vibecast-core/src/tests.rs
+index dc15007..02763a3 100644
+--- a/crates/vibecast-core/src/tests.rs
++++ b/crates/vibecast-core/src/tests.rs
+@@ -164,6 +164,7 @@ impl AppProvider for FakeApp {
+             self.sender_attachments.clone(),
+             self.output_controls.clone(),
+             self.sender_owner_keys.clone(),
++            std::sync::atomic::AtomicBool::new(false),
+         )))
+     }
+ }
+@@ -178,6 +179,7 @@ struct FakeSession(
+     Arc<Mutex<Vec<SenderAttachment>>>,
+     Arc<Mutex<Vec<OutputControl>>>,
+     Arc<Mutex<Vec<(SenderAttachment, String)>>>,
++    std::sync::atomic::AtomicBool,
+ );
+ 
+ #[async_trait]
+@@ -190,6 +192,10 @@ impl AppSession for FakeSession {
+         }
+     }
+ 
++    fn stream_volume_sets_output(&self) -> bool {
++        !self.7.load(std::sync::atomic::Ordering::Relaxed)
++    }
++
+     fn volume_to_sender(&self, level: f64, browser: bool) -> f64 {
+         if browser {
+             level * 2.0
+@@ -255,6 +261,10 @@ impl AppSession for FakeSession {
+         self.3
+     }
+ 
++    fn accepts_media_queue(&self) -> bool {
++        !self.3
++    }
++
+     async fn on_output_control(&self, ctx: &AppContext, control: OutputControl) {
+         self.5.lock().unwrap().push(control);
+         if control == OutputControl::Play {
+@@ -308,6 +318,11 @@ impl AppSession for FakeSession {
+                     ctx.send_custom(namespace, serde_json::json!({"type":"READY"}))
+                         .await;
+                 }
++                Some("SEPARATE_STREAM_VOLUME") => {
++                    self.7.store(true, std::sync::atomic::Ordering::Relaxed);
++                    ctx.send_custom(namespace, serde_json::json!({"type":"READY"}))
++                        .await;
++                }
+                 Some("PUSH_CACHE") | Some("REPEAT_CACHE") => {
+                     let stream = {
+                         let mut current = self.1.lock().unwrap();
+@@ -2357,6 +2372,350 @@ async fn default_media_rejects_queue_load_without_poisoning_next_load() {
+         .any(|c| matches!(c, PlayerCommand::Load { .. })));
+ }
+ 
++/// Queue-only LOAD: no `media`, item ids left to the receiver.
++const QUEUE_LOAD_REQUEST: &str = r#"{"type":"LOAD","requestId":80,"autoplay":true,
++    "currentTime":30.5,"playbackRate":1,"queueData":{"queueType":"AUDIOBOOK",
++    "repeatMode":"REPEAT_OFF","startIndex":1,"startTime":30.5,"items":[
++    {"media":{"contentId":"https://example.test/1","contentType":"audio/mpeg"},
++     "autoplay":true,"playbackDuration":100},
++    {"media":{"contentId":"https://example.test/2","contentType":"audio/mpeg"},
++     "autoplay":true,"playbackDuration":200},
++    {"media":{"contentId":"https://example.test/3","contentType":"audio/mpeg"},
++     "autoplay":true,"playbackDuration":300},
++    {"media":{"contentId":"https://example.test/4","contentType":"audio/mpeg"},
++     "autoplay":true,"playbackDuration":400}]}}"#;
++
++/// Load the queue and return its transport and the settled BUFFERING status.
++async fn start_queue(harness: &mut Harness) -> (String, Value) {
++    let client = &mut harness.client;
++    let transport = launch(client).await;
++    send(client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
++    let _ = next_json(client).await;
++    send(client, ns::MEDIA, &transport, QUEUE_LOAD_REQUEST).await;
++    let status = next_status(client, "BUFFERING").await;
++    (transport, status)
++}
++
++/// Next MEDIA_STATUS in `state`; panics on a terminal IDLE on the way.
++async fn next_status(client: &mut Framed<DuplexStream, CastCodec>, state: &str) -> Value {
++    loop {
++        let message = next_json_of_type(client, "MEDIA_STATUS").await;
++        let status = message["status"][0].clone();
++        assert!(
++            state == "IDLE" || status["idleReason"].is_null(),
++            "unexpected end of playback: {status}"
++        );
++        if status["playerState"] == state {
++            return message;
++        }
++    }
++}
++
++fn last_load(harness: &Harness) -> vibecast_player_api::PlaybackMediaPayload {
++    harness
++        .player
++        .commands()
++        .into_iter()
++        .rev()
++        .find_map(|command| match command {
++            PlayerCommand::Load { media, .. } => Some(media),
++            _ => None,
++        })
++        .expect("a player load")
++}
++
++async fn report_state(
++    harness: &Harness,
++    transport: &str,
++    load_id: Option<i64>,
++    player_state: PlayerState,
++    current_time: f64,
++    idle_reason: Option<vibecast_messages::IdleReason>,
++) {
++    harness
++        .hub
++        .send_player_report(PlayerReport::State {
++            session_id: transport.into(),
++            media_session_id: load_id,
++            player_state,
++            current_time,
++            duration: None,
++            idle_reason,
++            volume: None,
++            volume_revision: None,
++            muted: None,
++        })
++        .await
++        .unwrap();
++}
++
++#[tokio::test]
++async fn queue_load_starts_at_index_and_describes_neighbours() {
++    let mut harness = setup().await;
++    let (transport, message) = start_queue(&mut harness).await;
++    let status = &message["status"][0];
++    assert_eq!(message["requestId"], 80);
++    assert_eq!(status["currentItemId"], 2);
++    assert_eq!(status["currentTime"], 30.5);
++    let ids: Vec<_> = status["items"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .map(|item| item["itemId"].as_i64().unwrap())
++        .collect();
++    assert_eq!(ids, [1, 2, 3]);
++    assert_eq!(status["items"][2]["media"]["duration"], 300.0);
++    assert_eq!(last_load(&harness).start_time, 30.5);
++
++    let client = &mut harness.client;
++    send(
++        client,
++        ns::MEDIA,
++        &transport,
++        r#"{"type":"QUEUE_GET_ITEM_IDS","requestId":81}"#,
++    )
++    .await;
++    let reply = next_json_for_request(client, 81).await;
++    assert_eq!(reply["itemIds"], serde_json::json!([1, 2, 3, 4]));
++    let session = status["mediaSessionId"].as_i64().unwrap();
++    send(
++        client,
++        ns::MEDIA,
++        &transport,
++        &format!(
++            r#"{{"type":"QUEUE_GET_ITEMS","requestId":82,"mediaSessionId":{session},"itemIds":[4,99]}}"#
++        ),
++    )
++    .await;
++    let reply = next_json_for_request(client, 82).await;
++    assert_eq!(reply["type"], "QUEUE_ITEMS");
++    assert_eq!(reply["items"].as_array().unwrap().len(), 1);
++    assert_eq!(
++        reply["items"][0]["media"]["contentId"],
++        "https://example.test/4"
++    );
++}
++
++#[tokio::test]
++async fn finished_queue_item_advances_within_the_media_session_until_the_end() {
++    let mut harness = setup().await;
++    let (transport, message) = start_queue(&mut harness).await;
++    let session = message["status"][0]["mediaSessionId"].clone();
++    for item in [3, 4] {
++        let load_id = last_load(&harness).media_session_id;
++        report_state(
++            &harness,
++            &transport,
++            load_id,
++            PlayerState::Playing,
++            9.0,
++            None,
++        )
++        .await;
++        let playing = next_status(&mut harness.client, "PLAYING").await;
++        assert_eq!(playing["status"][0]["currentItemId"], item - 1);
++        // Repeated EOF reports for one load must not skip an entry.
++        for _ in 0..2 {
++            report_state(
++                &harness,
++                &transport,
++                load_id,
++                PlayerState::Idle,
++                200.0,
++                Some(vibecast_messages::IdleReason::Finished),
++            )
++            .await;
++        }
++        let next = next_status(&mut harness.client, "BUFFERING").await;
++        assert_eq!(next["status"][0]["currentItemId"], item);
++        assert_eq!(next["status"][0]["currentTime"], 0.0);
++        assert_eq!(next["status"][0]["mediaSessionId"], session);
++        let load = last_load(&harness);
++        assert!(load.autoplay);
++        assert_ne!(load.media_session_id, load_id);
++    }
++    let load_id = last_load(&harness).media_session_id;
++    report_state(
++        &harness,
++        &transport,
++        load_id,
++        PlayerState::Idle,
++        400.0,
++        Some(vibecast_messages::IdleReason::Finished),
++    )
++    .await;
++    let end = next_status(&mut harness.client, "IDLE").await;
++    assert_eq!(end["status"][0]["idleReason"], "FINISHED");
++}
++
++#[tokio::test]
++async fn failed_queue_item_does_not_skip_ahead() {
++    let mut harness = setup().await;
++    let (transport, _) = start_queue(&mut harness).await;
++    let load_id = last_load(&harness).media_session_id;
++    report_state(
++        &harness,
++        &transport,
++        load_id,
++        PlayerState::Idle,
++        60.0,
++        Some(vibecast_messages::IdleReason::Error),
++    )
++    .await;
++    let status = next_status(&mut harness.client, "IDLE").await;
++    assert_eq!(status["status"][0]["idleReason"], "ERROR");
++    assert_eq!(last_load(&harness).media_session_id, load_id);
++}
++
++#[tokio::test]
++async fn queue_jump_selects_item_and_position_and_keeps_pause() {
++    let mut harness = setup().await;
++    let (transport, message) = start_queue(&mut harness).await;
++    let session = message["status"][0]["mediaSessionId"].as_i64().unwrap();
++    let jump = |request_id: i64, fields: &str| {
++        format!(
++            r#"{{"type":"QUEUE_UPDATE","requestId":{request_id},"mediaSessionId":{session},{fields}}}"#
++        )
++    };
++    let load_id = last_load(&harness).media_session_id;
++    report_state(
++        &harness,
++        &transport,
++        load_id,
++        PlayerState::Playing,
++        31.0,
++        None,
++    )
++    .await;
++    let _ = next_status(&mut harness.client, "PLAYING").await;
++
++    let client = &mut harness.client;
++    let request = jump(90, r#""currentItemId":4,"currentTime":12.25"#);
++    send(client, ns::MEDIA, &transport, &request).await;
++    let reply = next_json_for_request(client, 90).await;
++    let status = &reply["status"][0];
++    assert_eq!(status["currentItemId"], 4);
++    assert_eq!(status["currentTime"], 12.25);
++    assert_eq!(status["mediaSessionId"], session);
++    let load = last_load(&harness);
++    assert_eq!(load.start_time, 12.25);
++    assert!(load.autoplay);
++
++    // A late report of the replaced load must not move the new item.
++    report_state(
++        &harness,
++        &transport,
++        load_id,
++        PlayerState::Playing,
++        32.0,
++        None,
++    )
++    .await;
++    report_state(
++        &harness,
++        &transport,
++        load.media_session_id,
++        PlayerState::Paused,
++        13.0,
++        None,
++    )
++    .await;
++    let client = &mut harness.client;
++    let paused = next_status(client, "PAUSED").await;
++    assert_eq!(paused["status"][0]["currentTime"], 13.0);
++
++    // Two jumps in a row while paused stay paused.
++    send(client, ns::MEDIA, &transport, &jump(91, r#""jump":-1"#)).await;
++    send(client, ns::MEDIA, &transport, &jump(92, r#""jump":-1"#)).await;
++    let reply = next_json_for_request(client, 92).await;
++    assert_eq!(reply["status"][0]["currentItemId"], 2);
++    assert!(!last_load(&harness).autoplay);
++
++    let client = &mut harness.client;
++    for (request_id, fields) in [
++        (93, r#""currentItemId":77"#),
++        (94, r#""jump":5"#),
++        (95, r#""currentItemId":1,"currentTime":-1"#),
++        (96, r#""repeatMode":"REPEAT_ALL""#),
++    ] {
++        send(client, ns::MEDIA, &transport, &jump(request_id, fields)).await;
++        let reply = next_json_for_request(client, request_id).await;
++        assert_eq!(reply["type"], "INVALID_REQUEST");
++    }
++}
++
++#[tokio::test]
++async fn separate_stream_volume_leaves_the_output_volume_alone() {
++    let mut harness = setup().await;
++    let client = &mut harness.client;
++    let transport = launch(client).await;
++    send(client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
++    send(
++        client,
++        FAKE_NS,
++        &transport,
++        r#"{"type":"SEPARATE_STREAM_VOLUME"}"#,
++    )
++    .await;
++    let _ = next_json_of_type(client, "READY").await;
++    send(
++        client,
++        ns::RECEIVER,
++        "receiver-0",
++        r#"{"type":"SET_VOLUME","requestId":60,"volume":{"level":0.3}}"#,
++    )
++    .await;
++    let _ = next_json_for_request(client, 60).await;
++    let before = harness.player.commands().len();
++    send(client, ns::MEDIA, &transport, QUEUE_LOAD_REQUEST).await;
++    let status = next_status(client, "BUFFERING").await;
++    let session = status["status"][0]["mediaSessionId"].as_i64().unwrap();
++    send(client, ns::MEDIA, &transport, &format!(
++        r#"{{"type":"SET_VOLUME","requestId":61,"mediaSessionId":{session},"volume":{{"level":1.0}}}}"#
++    )).await;
++    let reply = next_json_for_request(client, 61).await;
++    assert_eq!(reply["type"], "MEDIA_STATUS");
++    assert_eq!(reply["status"][0]["volume"]["level"], 0.3);
++    assert!(!harness.player.commands()[before..]
++        .iter()
++        .any(|command| matches!(command, PlayerCommand::Volume { .. })));
++}
++
++#[tokio::test]
++async fn single_load_replaces_a_queue() {
++    let mut harness = setup().await;
++    let (transport, _) = start_queue(&mut harness).await;
++    let client = &mut harness.client;
++    send(
++        client,
++        ns::MEDIA,
++        &transport,
++        r#"{"type":"LOAD","requestId":85,"media":{"contentId":"abc","contentType":"audio/mpeg"}}"#,
++    )
++    .await;
++    let message = loop {
++        let message = next_status(client, "BUFFERING").await;
++        if message["requestId"] == 85 {
++            break message;
++        }
++    };
++    let status = &message["status"][0];
++    assert!(status.get("items").is_none());
++    assert_eq!(status["currentItemId"], 1);
++    let load_id = last_load(&harness).media_session_id;
++    report_state(
++        &harness,
++        &transport,
++        load_id,
++        PlayerState::Idle,
++        1.0,
++        Some(vibecast_messages::IdleReason::Finished),
++    )
++    .await;
++    let end = next_status(&mut harness.client, "IDLE").await;
++    assert_eq!(end["status"][0]["idleReason"], "FINISHED");
++}
++
+ #[tokio::test]
+ async fn live_seek_is_rejected_without_player_command() {
+     let mut harness = setup().await;
+diff --git a/crates/vibecast-messages/src/lib.rs b/crates/vibecast-messages/src/lib.rs
+index 164f86a..1ca7df0 100644
+--- a/crates/vibecast-messages/src/lib.rs
++++ b/crates/vibecast-messages/src/lib.rs
+@@ -31,8 +31,9 @@ pub use discovery::{DeviceInfoResponse, GetDeviceInfoRequest};
+ pub use media::{
+     media_command, ExtendedStatus, LoadFailedResponse, LoadRequest, MediaGetStatusRequest,
+     MediaInvalidRequestResponse, MediaRequest, MediaSetVolumeRequest, MediaStatus,
+-    MediaStatusResponse, MediaStopRequest, PauseRequest, PlayRequest, QueueGetItemIdsRequest,
+-    QueueItemIdsResponse, QueueLoadRequest, RepeatMode, SeekRequest,
++    MediaStatusResponse, MediaStopRequest, PauseRequest, PlayRequest, QueueData,
++    QueueGetItemIdsRequest, QueueGetItemsRequest, QueueItem, QueueItemIdsResponse,
++    QueueItemsResponse, QueueLoadRequest, QueueUpdateRequest, RepeatMode, SeekRequest,
+ };
+ pub use multizone::{MultizoneGetStatusRequest, MultizoneStatus, MultizoneStatusResponse};
+ pub use patch::Patch;
+diff --git a/crates/vibecast-messages/src/media.rs b/crates/vibecast-messages/src/media.rs
+index 017315e..5c5fd6e 100644
+--- a/crates/vibecast-messages/src/media.rs
++++ b/crates/vibecast-messages/src/media.rs
+@@ -67,23 +67,105 @@ pub struct MediaGetStatusRequest {
+     pub media_session_id: Option<i64>,
+ }
+ 
+-/// LOAD request (app-facing — resolved by the active app's session).
++/// One entry of a sender-provided media queue.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub struct QueueItem {
++    /// Queue item id. Assigned by the receiver, not by a loading sender.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub item_id: Option<i64>,
++    /// Media descriptor of this entry.
++    pub media: MediaInfo,
++    /// Default start position in seconds.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub start_time: Option<f64>,
++    /// Playable duration in seconds.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub playback_duration: Option<f64>,
++    /// App-specific data.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub custom_data: Option<Value>,
++}
++
++/// `queueData` of a LOAD request.
+ #[derive(Debug, Clone, Deserialize)]
+ #[serde(rename_all = "camelCase")]
++pub struct QueueData {
++    /// Entries in playback order.
++    pub items: Vec<QueueItem>,
++    /// Index of the entry to start with.
++    #[serde(default)]
++    pub start_index: usize,
++    /// Start position within the first played entry, in seconds.
++    #[serde(default)]
++    pub start_time: Option<f64>,
++}
++
++/// LOAD request (app-facing — resolved by the active app's session).
++#[derive(Debug, Clone, Deserialize)]
++#[serde(try_from = "WireLoadRequest")]
+ pub struct LoadRequest {
+     /// Request id.
+     pub request_id: i64,
+-    /// Media descriptor to load.
++    /// Media descriptor to load. For a queue-only LOAD, the start entry's.
+     pub media: MediaInfo,
+     /// Whether playback starts automatically.
+-    #[serde(default = "default_true")]
+     pub autoplay: bool,
+     /// Resume position in seconds.
+-    #[serde(default)]
+     pub current_time: f64,
+     /// Top-level custom data (distinct from `media.custom_data`).
+-    #[serde(default)]
+     pub custom_data: Option<Value>,
++    /// Queue supplied with the request; its start index is always valid.
++    pub queue_data: Option<QueueData>,
++}
++
++/// LOAD as sent: senders provide `media`, `queueData`, or both.
++#[derive(Deserialize)]
++#[serde(rename_all = "camelCase")]
++struct WireLoadRequest {
++    request_id: i64,
++    #[serde(default)]
++    media: Option<MediaInfo>,
++    #[serde(default = "default_true")]
++    autoplay: bool,
++    #[serde(default)]
++    current_time: Option<f64>,
++    #[serde(default)]
++    custom_data: Option<Value>,
++    // Untyped: an unusable queue must not fail a LOAD that also has `media`.
++    #[serde(default)]
++    queue_data: Option<Value>,
++}
++
++impl TryFrom<WireLoadRequest> for LoadRequest {
++    type Error = &'static str;
++
++    fn try_from(wire: WireLoadRequest) -> Result<Self, Self::Error> {
++        let queue_data = wire
++            .queue_data
++            .and_then(|value| serde_json::from_value::<QueueData>(value).ok())
++            .filter(|queue| queue.start_index < queue.items.len());
++        let start = queue_data
++            .as_ref()
++            .map(|queue| &queue.items[queue.start_index]);
++        let current_time = wire
++            .current_time
++            .or_else(|| queue_data.as_ref().and_then(|queue| queue.start_time))
++            .or_else(|| start.and_then(|item| item.start_time))
++            .unwrap_or_default();
++        let media = wire
++            .media
++            .or_else(|| start.map(|item| item.media.clone()))
++            .ok_or("LOAD has neither media nor a playable queue")?;
++        Ok(Self {
++            request_id: wire.request_id,
++            media,
++            autoplay: wire.autoplay,
++            current_time,
++            custom_data: wire.custom_data,
++            queue_data,
++        })
++    }
+ }
+ 
+ /// PLAY request.
+@@ -162,7 +244,19 @@ pub struct QueueGetItemIdsRequest {
+     pub media_session_id: Option<i64>,
+ }
+ 
+-/// QUEUE_UPDATE request used by Cast controllers for next/previous.
++/// QUEUE_GET_ITEMS request.
++#[derive(Debug, Clone, Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub struct QueueGetItemsRequest {
++    /// Request id.
++    pub request_id: i64,
++    /// Media session id.
++    pub media_session_id: i64,
++    /// Ids of the requested items.
++    pub item_ids: Vec<i64>,
++}
++
++/// QUEUE_UPDATE request used by Cast controllers to change the current item.
+ #[derive(Debug, Clone, Deserialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct QueueUpdateRequest {
+@@ -171,7 +265,14 @@ pub struct QueueUpdateRequest {
+     /// Media session id.
+     pub media_session_id: i64,
+     /// Relative queue movement (`1` = next, `-1` = previous).
+-    pub jump: i64,
++    #[serde(default)]
++    pub jump: Option<i64>,
++    /// Queue item to make current.
++    #[serde(default)]
++    pub current_item_id: Option<i64>,
++    /// Position within the selected item, in seconds.
++    #[serde(default)]
++    pub current_time: Option<f64>,
+ }
+ 
+ /// Discriminated union of inbound media namespace requests.
+@@ -196,6 +297,8 @@ pub enum MediaRequest {
+     QueueLoad(QueueLoadRequest),
+     /// QUEUE_GET_ITEM_IDS.
+     QueueGetItemIds(QueueGetItemIdsRequest),
++    /// QUEUE_GET_ITEMS.
++    QueueGetItems(QueueGetItemsRequest),
+     /// QUEUE_UPDATE.
+     QueueUpdate(QueueUpdateRequest),
+ }
+@@ -214,6 +317,7 @@ impl MediaRequest {
+             MediaRequest::SetVolume(r) => r.request_id,
+             MediaRequest::QueueLoad(r) => r.request_id,
+             MediaRequest::QueueGetItemIds(r) => r.request_id,
++            MediaRequest::QueueGetItems(r) => r.request_id,
+             MediaRequest::QueueUpdate(r) => r.request_id,
+         }
+     }
+@@ -268,6 +372,9 @@ pub struct MediaStatus {
+     /// Current queue item id.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub current_item_id: Option<i64>,
++    /// Queue entries around the current item.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub items: Option<Vec<QueueItem>>,
+     /// Queue repeat mode.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub repeat_mode: Option<RepeatMode>,
+@@ -379,6 +486,30 @@ impl QueueItemIdsResponse {
+     }
+ }
+ 
++/// QUEUE_ITEMS response.
++#[derive(Debug, Clone, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct QueueItemsResponse {
++    #[serde(rename = "type")]
++    kind: &'static str,
++    /// Request id.
++    pub request_id: i64,
++    /// Requested items.
++    pub items: Vec<QueueItem>,
++}
++
++impl QueueItemsResponse {
++    /// Build a QUEUE_ITEMS response.
++    #[must_use]
++    pub fn new(request_id: i64, items: Vec<QueueItem>) -> Self {
++        Self {
++            kind: "QUEUE_ITEMS",
++            request_id,
++            items,
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -424,10 +555,59 @@ mod tests {
+         assert_eq!(request.request_id(), 4);
+         assert!(matches!(
+             request,
+-            MediaRequest::QueueUpdate(QueueUpdateRequest { jump: -1, .. })
++            MediaRequest::QueueUpdate(QueueUpdateRequest { jump: Some(-1), .. })
+         ));
+     }
+ 
++    fn queue_load(extra: Value) -> Result<LoadRequest, serde_json::Error> {
++        let mut request = json!({
++            "requestId": 9,
++            "queueData": {
++                "queueType": "AUDIOBOOK",
++                "repeatMode": "REPEAT_OFF",
++                "startIndex": 1,
++                "startTime": 30.5,
++                "items": [
++                    {"media": {"contentId": "https://example.test/1", "contentType": "audio/mpeg"},
++                     "autoplay": true, "playbackDuration": 100.0, "customData": null},
++                    {"media": {"contentId": "https://example.test/2", "contentType": "audio/mpeg",
++                        "duration": null}, "playbackDuration": 200.0}
++                ]
++            }
++        });
++        for (key, value) in extra.as_object().unwrap() {
++            request[key] = value.clone();
++        }
++        serde_json::from_value(request)
++    }
++
++    #[test]
++    fn queue_only_load_uses_the_start_entry_and_time() {
++        let load = queue_load(json!({})).unwrap();
++        assert_eq!(load.media.content_id, "https://example.test/2");
++        assert_eq!(load.current_time, 30.5);
++        assert_eq!(load.queue_data.unwrap().items.len(), 2);
++        assert_eq!(
++            queue_load(json!({"currentTime": 7.0}))
++                .unwrap()
++                .current_time,
++            7.0
++        );
++    }
++
++    #[test]
++    fn unusable_queue_is_ignored_only_when_media_is_present() {
++        let broken = json!({"startIndex": 5, "items": []});
++        assert!(queue_load(json!({"queueData": broken})).is_err());
++        let load = queue_load(json!({
++            "queueData": broken,
++            "media": {"contentId": "single", "contentType": "audio/mpeg"}
++        }))
++        .unwrap();
++        assert_eq!(load.media.content_id, "single");
++        assert!(load.queue_data.is_none());
++    }
++
+     #[test]
+     fn unknown_media_type_fails_to_parse() {
+         let result: Result<MediaRequest, _> =
+@@ -448,6 +628,7 @@ mod tests {
+             custom_data: None,
+             playback_rate: Some(1.0),
+             current_item_id: Some(1),
++            items: None,
+             repeat_mode: Some(RepeatMode::RepeatOff),
+             extended_status: None,
+         };
+diff --git a/crates/vibecast-platform/src/lib.rs b/crates/vibecast-platform/src/lib.rs
+index 650206d..adad732 100644
+--- a/crates/vibecast-platform/src/lib.rs
++++ b/crates/vibecast-platform/src/lib.rs
+@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
+ use tokio::sync::mpsc;
+ use tokio_util::sync::CancellationToken;
+ 
+-use vibecast_apps_default_media::DefaultMedia;
++use vibecast_apps_default_media::{Audiobookshelf, DefaultMedia};
+ use vibecast_apps_primevideo::PrimeVideo;
+ use vibecast_apps_svtplay::SvtPlay;
+ use vibecast_apps_tunein::TuneIn;
+@@ -416,6 +416,7 @@ fn build_app_providers() -> Vec<Arc<dyn AppProvider>> {
+         Arc::new(PrimeVideo::new()),
+         Arc::new(YouTube::new()),
+         Arc::new(DefaultMedia),
++        Arc::new(Audiobookshelf),
+         Arc::new(TuneIn),
+     ]
+ }
+@@ -886,6 +887,7 @@ mod tests {
+         assert!(keys.contains(&"primevideo"));
+         assert!(keys.contains(&"youtube"));
+         assert!(keys.contains(&"default_media"));
++        assert!(keys.contains(&"audiobookshelf"));
+         assert!(keys.contains(&"tunein"));
+     }
+ 
+diff --git a/crates/vibecast-primitives-ffi/src/lib.rs b/crates/vibecast-primitives-ffi/src/lib.rs
+index 241b84e..df2408d 100644
+--- a/crates/vibecast-primitives-ffi/src/lib.rs
++++ b/crates/vibecast-primitives-ffi/src/lib.rs
+@@ -131,6 +131,8 @@ impl CastMessage {
+             payload_type,
+             payload_utf8: self.payload_utf8,
+             payload_binary: self.payload_binary,
++            continued: None,
++            remaining_length: None,
+         }
+     }
+ }
+diff --git a/crates/vibecast-proto/proto/cast_channel.proto b/crates/vibecast-proto/proto/cast_channel.proto
+index 4cac6db..78cd13d 100644
+--- a/crates/vibecast-proto/proto/cast_channel.proto
++++ b/crates/vibecast-proto/proto/cast_channel.proto
+@@ -11,7 +11,12 @@ package cast_channel;
+ message CastMessage {
+   // Always pass a version of the protocol for future compatibility
+   // requirements.
+-  enum ProtocolVersion { CASTV2_1_0 = 0; }
++  enum ProtocolVersion {
++    CASTV2_1_0 = 0;
++    CASTV2_1_1 = 1;  // message chunking support (deprecated).
++    CASTV2_1_2 = 2;  // reworked message chunking.
++    CASTV2_1_3 = 3;  // binary payload over utf8.
++  }
+   required ProtocolVersion protocol_version = 1;
+ 
+   // source and destination ids identify the origin and destination of the
+@@ -49,6 +54,13 @@ message CastMessage {
+   // will always be set.
+   optional string payload_utf8 = 6;
+   optional bytes payload_binary = 7;
++
++  // Whether more chunks follow for this message. If false or not present, this
++  // is the last (or only) chunk.
++  optional bool continued = 8;
++
++  // Sum of the payload lengths of the remaining chunks, if known.
++  optional uint32 remaining_length = 9;
+ }
+ 
+ enum SignatureAlgorithm {
+diff --git a/crates/vibecast-proto/tests/framing.rs b/crates/vibecast-proto/tests/framing.rs
+index d1d37be..f0f8b9c 100644
+--- a/crates/vibecast-proto/tests/framing.rs
++++ b/crates/vibecast-proto/tests/framing.rs
+@@ -18,6 +18,8 @@ fn string_message(payload: &str) -> CastMessage {
+         payload_type: PayloadType::String as i32,
+         payload_utf8: Some(payload.into()),
+         payload_binary: None,
++        continued: None,
++        remaining_length: None,
+     }
+ }
+ 
+@@ -30,6 +32,8 @@ fn binary_message(payload: Vec<u8>) -> CastMessage {
+         payload_type: PayloadType::Binary as i32,
+         payload_utf8: None,
+         payload_binary: Some(payload),
++        continued: None,
++        remaining_length: None,
+     }
+ }
+ 
+@@ -149,6 +153,8 @@ proptest! {
+             payload_type: PayloadType::String as i32,
+             payload_utf8: payload,
+             payload_binary: None,
++            continued: None,
++            remaining_length: None,
+         };
+         let frame = encode_frame(&msg).unwrap();
+         prop_assert_eq!(decode_frame(&frame).unwrap(), msg);
+diff --git a/crates/vibecast-sdk/src/lib.rs b/crates/vibecast-sdk/src/lib.rs
+index 71b5255..c4272a2 100644
+--- a/crates/vibecast-sdk/src/lib.rs
++++ b/crates/vibecast-sdk/src/lib.rs
+@@ -297,6 +297,13 @@ pub trait AppSession: Send + Sync {
+     /// Output volume, including changes made directly at the player.
+     async fn on_volume_update(&self, _ctx: &AppContext, _level: f64, _muted: bool) {}
+ 
++    /// Whether media-namespace SET_VOLUME (stream volume) sets the output volume.
++    /// Return `false` for senders that treat the stream volume as a gain below
++    /// an unchanged device volume; receiver SET_VOLUME always applies.
++    fn stream_volume_sets_output(&self) -> bool {
++        true
++    }
++
+     /// Convert sender wire volume into canonical output volume. Core supplies
+     /// browser eligibility for the owning physical sender connection; apps must
+     /// independently establish any more specific compatibility profile.
+@@ -329,6 +336,13 @@ pub trait AppSession: Send + Sync {
+         false
+     }
+ 
++    /// Whether the runtime plays `queueData` of a LOAD request as a queue. Each
++    /// entry is resolved through [`resolve_media`](Self::resolve_media) when it
++    /// becomes current. Apps owning their queue keep the default.
++    fn accepts_media_queue(&self) -> bool {
++        false
++    }
++
+     /// Allow the runtime's bounded reconnect grace after a lost
+     /// physical Cast connection. The app is stopped if no sender reattaches to
+     /// its transport. Explicit STOP/CLOSE and replacement remain immediate.
